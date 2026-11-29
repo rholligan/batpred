@@ -105,6 +105,7 @@ COMPARE_PLAN_STATE = (
     "rate_best_cost_threshold_charge",
     "rate_best_cost_threshold_export",
     "io_confirmed_tiebreak",
+    "plan_replace_forced",
     "clipping_amplification",
     "clipping_auto_amp",
     "clipping_auto_end_offset",
