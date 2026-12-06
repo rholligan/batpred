@@ -571,7 +571,9 @@ With `ge_cloud_automatic` on, GE Cloud hands its inverter configuration to Predb
 inverter it finds takes an inverter slot after any you configured by hand, keeps that slot while Predbat runs, and takes over a manual slot
 that names the same serial (with a warning). The options above still apply - `ge_cloud_load_today_ignore` leaves `load_today` alone, your
 own `inverter_mode` and `export_limit` are kept, and `ge_cloud_automatic_split_pv` adds the PV-only inverters - and GE Cloud logs whether
-the result matches what its previous automatic configuration would have written. GE Cloud is the only component converted so far. See
+the result matches what its previous automatic configuration would have written. A value you set in `apps.yaml` for a setting GE Cloud
+does not configure, such as `battery_size_power`, `battery_voltage`, `soc_kw` or `battery_min_soc`, is kept. A control your inverter
+does not have (pause, say) is cleared, so an entity left over from the GivTCP template is not used. GE Cloud, GivTCP, Fox Cloud, Solis Cloud and the PredBat Hub have been converted so far. See
 [Automatic configuration](discovery-catalogue.md#automatic-configuration).
 
 GE Cloud no longer sets `inverter_hybrid`, `ge_cloud_serial` or `ge_cloud_data` itself. With `ge_cloud_automatic` on, discovery sets
@@ -897,6 +899,8 @@ Select control my battery for 'Events Only'.
 - Alert notification sent when Predbat adds a new Axle VPP event to the Predbat plan
 - When **axle_control** is enabled (set to `true` in `apps.yaml`), Predbat will enter read-only mode during active VPP events (default is `false`)
     - Read-only mode prevents Predbat from controlling the inverter while VPP events are running
+    - Predbat judges whether an event is running from its start and end times in `event_current`, rather than waiting for the binary sensor's state to change. With an API key (BYOK), read-only starts on the plan cycle at the event's start time and ends on the cycle at its end time
+    - In managed mode, `event_current` only holds the half-hour price slot that was active at the last price-curve fetch (every 10 minutes). Read-only still ends on the cycle at that slot's end time, but it starts for a new slot only once a fetch has published that slot, which can be up to 10 minutes into it
     - Status will show as "Read-Only (Axle)" when this feature is active
 
 #### Configuration Options (axle)
@@ -1080,6 +1084,10 @@ Integrates with Ohme EV chargers to monitor charging sessions and coordinate cha
 - Publishes `sensor.predbat_ohme_energy_today`, the energy delivered to the car today, and wires it to `car_charging_energy` when `ohme_automatic` is set.
   See [Ohme charge energy](car-charging.md#ohme-charge-energy)
 
+#### Holding a charger off for an export (ohme)
+
+With **car_charging_cancel_for_export** on, Predbat holds the Ohme off for a slot the plan cancels for an export, including a car Octopus Intelligent charges and with `ohme_control` off. It needs `ohme_automatic`, which registers the Ohme as car 0. It pauses the charger from 5 minutes before the slot, and resumes it at the end only if Predbat paused it. This has not been tested with Octopus Intelligent on real hardware; see [Holding the charger off](car-charging.md#holding-the-charger-off).
+
 #### Configuration Options (ohme)
 
 | Option | Type | Required | Default | Config Key | Description |
@@ -1214,6 +1222,10 @@ While Predbat is in control the Zappi is in Fast or Stopped, and myenergi only a
 
 Outside a planned window the Zappi is Stopped, which means it will not divert surplus solar to the car either. If you would rather keep solar diversion, leave `myenergi_zappi_control` off and let the Zappi run its own modes.
 
+#### Holding a charger off for an export (myenergi)
+
+With **car_charging_cancel_for_export** on, Predbat holds a Zappi off for a slot the plan cancels for an export, including a car Octopus Intelligent charges and with `myenergi_zappi_control` off. It needs `myenergi_automatic` with the Zappi and `myenergi_enable_controls`. It sets the Zappi to Stopped from 5 minutes before the slot, and puts back the mode it had at the end - Eco+ in place of Fast, which would start a grid charge outside a dispatch. A Zappi you had Stopped stays Stopped. This has not been tested with Octopus Intelligent on real hardware; see [Holding the charger off](car-charging.md#holding-the-charger-off).
+
 #### Known limitation (myenergi)
 
 The session energy sensors reset to zero when a charging or heating session ends. Predbat expects that: it treats these sensors as incrementing counters and rebases the series whenever it sees one reset, so both the per-minute load subtraction and the daily `iboost_today` total come out right across any number of sessions in a day.
@@ -1346,7 +1358,7 @@ When **car_charging_cancel_for_export** is on and the plan cancels a car chargin
 Things to know:
 
 - Wallbox's cloud, and the Home Assistant Wallbox integration, can go on showing `Charging` for minutes after the charger has stopped. Predbat reads the charger afresh each cycle during a hold and tolerates this, but the sensor lags.
-- **car_charging_cancel_for_export** is off by default. With it on, the plan cancels a slot only when the export over it is worth more than buying the car's energy back (at least a full-rate charge for the slot) at 1.1 times the peak import rate, which in practice means events such as saving sessions, so most days nothing is held. The cancelled slots are listed in the `cancelled_for_export` attribute of the car's slot sensor; see [Cancelling a car slot for an export](car-charging.md#cancelling-a-car-slot-for-an-export).
+- **car_charging_cancel_for_export** is off by default. With it on, the plan cancels a slot only when the export over it is worth more than buying the car's energy back (at least a full-rate charge for the slot) at 1.1 times the peak import rate, which in practice means events such as saving sessions, so most days nothing is held. With **car_charging_cancel_export_rate** set, a slot under a high enough export rate can be cancelled on an ordinary day, see [Cancelling for a high export rate](car-charging.md#cancelling-for-a-high-export-rate). The cancelled slots are listed in the `cancelled_for_export` attribute of the car's slot sensor; see [Cancelling a car slot for an export](car-charging.md#cancelling-a-car-slot-for-an-export).
 - While Predbat is in read only mode or guest charging is on, the plan does not count the car as one a Wallbox can hold, so its slots are not cancelled unless Predbat leads its charging.
 - A car that is unplugged is not held, and nor is one while guest charging is on.
 
@@ -1451,6 +1463,10 @@ Things to know:
 - While Predbat-led charging is on, Predbat follows its plan over the charge switch: it lets a stopped charger charge inside a planned slot even if you stopped it yourself, and stops a car you started outside a slot within a minute. Turn `switch.predbat_hypervolt_control` off first if you want to stop or start the charger by hand.
 - Some cars go to sleep when charging is stopped and do not wake when it is allowed again. If yours does, Predbat-led charging will not suit it.
 
+#### Holding a charger off for an export (hypervolt)
+
+With **car_charging_cancel_for_export** on, Predbat holds a Hypervolt off for a slot the plan cancels for an export, including a car Octopus Intelligent charges and with `hypervolt_control` off. It needs `hypervolt_automatic`, which ties each charger to its car. It stops the charger from 5 minutes before the slot, and lets it charge again at the end only if Predbat stopped it. This has not been tested with Octopus Intelligent on real hardware; see [Holding the charger off](car-charging.md#holding-the-charger-off).
+
 #### Configuration Options (hypervolt)
 
 | Option | Type | Required | Default | Config Key | Description |
@@ -1482,7 +1498,7 @@ Integrates with Fox ESS inverters for monitoring and controlling Fox ESS battery
 - With `fox_automatic: true`, Fox configures its inverters through discovery, as GE Cloud does (see [Automatic configuration](discovery-catalogue.md#automatic-configuration)). Each Fox device with a battery, the scheduler and a capacity is one Predbat inverter. An inverter you configured by hand in `apps.yaml` keeps its slot: if you moved from the Fox Modbus template to Fox Cloud, remove the old `FoxESS` inverter from `apps.yaml`, or the same inverter is counted and driven twice. Predbat logs a warning naming that slot
 - A Fox device with PV and no battery is counted in `pv_today` and `pv_power` when some Fox battery inverter has no PV of its own, or when Fox has no battery inverter at all (Fox solar beside another make's battery, whether discovery or `apps.yaml` configures that battery). A Fox battery inverter that sees its own PV usually meters such a PV inverter already, so it is not counted twice
 - A third-party generator a Fox inverter meters (its CT2 readings) is counted alongside the inverter's own PV
-- Settings Fox does not configure, such as `battery_charge_today`, `battery_discharge_today` or `inverter_mode`, keep the value you set in `apps.yaml`. With more than one Fox inverter, give a list with one entry per inverter: a single value (not a list) is kept for the first inverter only, and the others fall back to Predbat's default (see [Fallback settings](discovery-catalogue.md#automatic-configuration))
+- Settings Fox does not configure, such as `battery_charge_today`, `battery_discharge_today` or `inverter_mode`, keep the value you set in `apps.yaml`. With more than one Fox inverter, give a list with one entry per inverter: a single value (not a list) is kept for the first inverter only, and the others fall back to Predbat's default (see [Settings a record does not bind](discovery-catalogue.md#automatic-configuration))
 - When no Fox device has a battery, the scheduler and a capacity, Fox configures no inverter. If every Fox device is solar only, beside another make's battery, that is expected and logged as Info; otherwise Fox logs a warning. Predbat runs as long as another source, or `apps.yaml`, configures an inverter; otherwise it stops with its own "inverter_type is not set" error
 - With `fox_automatic: true` the inverter's model now sets Predbat's `inverter_hybrid`: off for an AC1 or AC3, on for an H1, H3 or KH, and left alone for any other model or when the two model fields (`deviceType`, `productType`) disagree (see [The hybrid setting](discovery-catalogue.md#the-hybrid-setting)). A value you set by hand is put back on the next changed report (including after every restart); set [`inverter_hybrid_override`](apps-yaml.md#inverter_hybrid_override) to manage it yourself
 
