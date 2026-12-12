@@ -181,6 +181,7 @@ denorm
 derate
 derated
 derating
+describedby
 dess
 desync
 desynced
