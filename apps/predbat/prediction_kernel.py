@@ -36,11 +36,13 @@ from utils import in_car_slot, in_iboost_slot
 # ABI 11: scalar results come back already rounded to 4dp. ABI 13 (car cancel branch) adds the car slot cancel table and cancel_floor_kw to
 # PkContext; ABI 12 (main) the rate grid curve rows; ABI 14 is both.
 # ABI 15: inverter_reserve_full_only_above_80 follows inverter_support_feedin_first in PkContext (#6423).
-KERNEL_ABI_VERSION = 15
+# ABI 16: PkExportLimit repacked to 16 bytes (int16 mode, int16 target, int32 clipping, double power).
+KERNEL_ABI_VERSION = 16
 # Parity 22 (car cancel branch): an export over a cancellable car slot cancels it - car load off, buy-back penalty, dispatch rate reverted -
 # merged with main's parity 20. Parity 23 (main): the battery rate grids. Parity 24: both.
 # Parity 25: a Powerwall hold in the 81-96% band charges its grid top-up losses to metric_keep (#6423).
-KERNEL_PARITY_REVISION = 25
+# Parity 26: align anti-clipping force-charge battery_to_max clamp with prediction.py and activate clipping flag from clipping_target_soc_pct.
+KERNEL_PARITY_REVISION = 26
 
 # Maximum number of cars supported by the kernel (PK_MAX_CARS in prediction_kernel.cpp)
 KERNEL_MAX_CARS = PREDBAT_MAX_CARS
@@ -168,10 +170,10 @@ class PkExportLimit(ctypes.Structure):
     """
 
     _fields_ = [
-        ("mode", ctypes.c_int32),
-        ("target", ctypes.c_int32),
-        ("power", ctypes.c_double),
+        ("mode", ctypes.c_int16),
+        ("target", ctypes.c_int16),
         ("clipping", ctypes.c_int32),
+        ("power", ctypes.c_double),
     ]
 
 
@@ -456,13 +458,11 @@ def double_array(values):
     return (ctypes.c_double * len(backing)).from_buffer(backing)
 
 
-# One (mode, target, power, clipping) record, matching PkExportLimit in prediction_kernel.cpp: two
-# int32s then a double then an int32, which the compiler pads to 24 bytes with the double 8-aligned.
-# struct's native layout ("@") applies the same padding when terminated with 0d, so packing with
-# this and casting the bytes to the ctypes array is layout-identical to filling the fields one by
-# one - and measured about a third faster, because it is one C-level pack per window instead of
-# four Python attribute stores.
-_EXPORT_LIMIT_STRUCT = struct.Struct("@ii d i 0d")
+# One (mode, target, clipping, power) record, matching PkExportLimit in prediction_kernel.cpp: two
+# int16s then an int32 then a double, tightly packed to 16 bytes with zero padding.
+# struct's native layout ("@") matches identically, so packing with this and casting the bytes to the
+# ctypes array is one C-level pack per window instead of four Python attribute stores.
+_EXPORT_LIMIT_STRUCT = struct.Struct("@hh i d")
 
 # That reasoning is checked rather than trusted. from_buffer_copy already rejects a total-size
 # mismatch, but two layouts of the same size with the double at a different offset would pack wrong
@@ -474,11 +474,11 @@ _EXPORT_LIMIT_STRUCT = struct.Struct("@ii d i 0d")
 # the per-field fallback below is correct on any layout. That matches how the rest of this module
 # treats a kernel it cannot trust - fall back to something slower that works, rather than take the
 # process down.
-_EXPORT_LIMIT_STRUCT_USABLE = _EXPORT_LIMIT_STRUCT.size == ctypes.sizeof(PkExportLimit) and tuple(getattr(PkExportLimit, name).offset for name in ("mode", "target", "power", "clipping")) == (
+_EXPORT_LIMIT_STRUCT_USABLE = _EXPORT_LIMIT_STRUCT.size == ctypes.sizeof(PkExportLimit) and tuple(getattr(PkExportLimit, name).offset for name in ("mode", "target", "clipping", "power")) == (
     0,
-    struct.calcsize("@i"),
-    struct.calcsize("@ii0d"),
-    struct.calcsize("@iid"),
+    struct.calcsize("@h"),
+    struct.calcsize("@hh"),
+    struct.calcsize("@hhi0d"),
 )
 
 
@@ -553,7 +553,7 @@ def _build_export_limit_array(export_limits, clipping_flags=None):
             entry.clipping = clipping
         return packed
     pack = _EXPORT_LIMIT_STRUCT.pack
-    raw = b"".join(pack(mode, target, power, clipping) if mode == EXPORT_MODE_TARGET else pack(mode, 0, FULL_EXPORT_POWER, clipping) for (mode, target, power), clipping in zip(export_limits, clipping_flags))
+    raw = b"".join(pack(mode, target, clipping, power) if mode == EXPORT_MODE_TARGET else pack(mode, 0, clipping, FULL_EXPORT_POWER) for (mode, target, power), clipping in zip(export_limits, clipping_flags))
     return buffer.from_buffer_copy(raw)
 
 
@@ -577,7 +577,7 @@ def export_limit_array(export_limits, export_window=None):
     makes the cache key unhashable, and a bare float cannot be unpacked into three fields.
     """
     if export_window is not None:
-        clipping_flags = tuple(1 if window.get("clipping") else 0 for window in export_window)
+        clipping_flags = tuple(1 if window.get("clipping_target_soc_pct") is not None else 0 for window in export_window)
     else:
         clipping_flags = (0,) * len(export_limits)
     key = (tuple(export_limits), clipping_flags)

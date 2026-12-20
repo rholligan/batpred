@@ -93,11 +93,6 @@ class Prediction(PredictionBatch):
         soc_max=None,
         kernel_static_cache=None,
         pv_forecast_peak_step=None,
-        clipping_limit=0,
-        clipping_cost_weight=0,
-        clipping_buffer_kwh=0,
-        clipping_buffer_start=None,
-        clipping_buffer_end=None,
         car_charging_slots=None,
         car_cancel=None,
     ):
@@ -214,11 +209,6 @@ class Prediction(PredictionBatch):
             # The tariff's own highest import rate, without event rewards - the floor for a dispatch that goes away
             tariff_max = getattr(base, "rate_import_tariff_max", None)
             self.rate_max = tariff_max if tariff_max is not None else base.rate_max
-            self.clipping_limit = clipping_limit
-            self.clipping_cost_weight = clipping_cost_weight
-            self.clipping_buffer_kwh = clipping_buffer_kwh
-            self.clipping_buffer_start = clipping_buffer_start
-            self.clipping_buffer_end = clipping_buffer_end
             self.clipping_buffer_enable = getattr(base, "clipping_buffer_enable", False)
             self.pv_forecast_peak_step = pv_forecast_peak_step
             self.pv_forecast_minute_step = pv_forecast_minute_step
@@ -744,7 +734,6 @@ class Prediction(PredictionBatch):
         first_charge = end_record
         export_to_first_charge = 0
         clipped_today = 0
-        clipping_penalty_total = 0
         predict_soc = {}
         car_charging_soc_next = self.car_charging_soc_next[:]
         iboost_next = self.iboost_next
@@ -1722,7 +1711,6 @@ class Prediction(PredictionBatch):
                 iboost_running_full,
             )
 
-        self.clipping_penalty_total = round(clipping_penalty_total, 4)
         return (
             round(final_metric, 4),
             round(final_import_kwh_battery, 4),

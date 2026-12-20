@@ -464,7 +464,6 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.end_record = 24 * 60 * 2
         self.predict_soc = {}
         self.predict_soc_best = {}
-        self.predict_clipped_best = {}
         self.predict_iboost_best = {}
         self.predict_clipped_best = {}
         self.predict_carbon_best = {}

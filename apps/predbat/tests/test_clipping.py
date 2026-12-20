@@ -358,7 +358,7 @@ def test_clipping_status_overrides_display(my_predbat):
     my_predbat.clipping_buffer_end_offset = 10
     my_predbat.clipping_amplification = 1.25
     my_predbat.clipping_limit_override = 1.0 / 60.0  # 1.0 kW (which is 1/60 internal units)
-    my_predbat.clipping_buffer_max_kwh = 4.0
+    my_predbat.clipping_buffer_kwh = 4.0
     my_predbat.clipping_auto_tune = False
 
     # Mock self.prediction
@@ -587,8 +587,7 @@ def test_clipping_status_dynamic_clearsky_omits_amplification(my_predbat):
 def test_predict_clipping_target_soc_best_dynamic(my_predbat):
     """
     Test that predict_clipping_target_soc_best is dynamically populated
-    using pv_forecast_peak_step when clipping_buffer_enable is True,
-    even if clipping_cost_weight is 0.
+    using pv_forecast_peak_step when clipping_buffer_enable is True.
     """
     print("**** test_predict_clipping_target_soc_best_dynamic ****")
     from unittest.mock import MagicMock
@@ -598,7 +597,6 @@ def test_predict_clipping_target_soc_best_dynamic(my_predbat):
     setup(my_predbat)
 
     my_predbat.clipping_buffer_enable = True
-    my_predbat.clipping_cost_weight = 0  # Verify independence from clipping_cost_weight
     my_predbat.clipping_buffer_kwh = 0  # Dynamic mode, not manual override
     my_predbat.clipping_limit_effective = 3.6  # 3.6 kW
     my_predbat.soc_max = 10.0
@@ -884,7 +882,7 @@ def test_calculate_plan_clipping_execution_order(my_predbat):
     my_predbat.inject_clipping_export_windows = track_inject
 
     try:
-        my_predbat.clipping_limit_override = 5.0
+        my_predbat.clipping_limit_override = 5.0 / 60.0  # 5.0 kW in internal kWh/min units
         my_predbat.calculate_plan(recompute=False, publish=False)
     finally:
         my_predbat.calculate_clipping_target_soc = orig_calc_target

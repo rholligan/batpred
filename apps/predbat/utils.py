@@ -2979,99 +2979,72 @@ def remove_intersecting_windows(charge_limit_best, charge_window_best, export_li
 
         return new_limit_best, new_window_best
 
-    has_active_export = False
-    for limit in export_limit_best:
-        if export_mode_of(limit) != EXPORT_MODE_IDLE:
-            has_active_export = True
-            break
-    if not has_active_export:
+    export_active = []
+    for n in range(len(export_limit_best)):
+        if export_mode_of(export_limit_best[n]) != EXPORT_MODE_IDLE:
+            dwindow = export_window_best[n]
+            export_active.append((dwindow["start"], dwindow["end"], dwindow.get("clipping_target_soc_pct")))
+    if not export_active:
         return list(charge_limit_best), [_clean_window(w) for w in charge_window_best]
 
-    clip_again = True
-    while clip_again:
-        clip_again = False
-        new_limit_best = []
-        new_window_best = []
-        for window_n in range(len(charge_limit_best)):
-            window = charge_window_best[window_n]
-            start = window["start"]
-            end = window["end"]
-            limit = charge_limit_best[window_n]
-            clipped = False
+    export_active.sort(key=lambda item: (item[0], item[1]))
 
-            if limit <= 0.0:
-                new_window_best.append(_clean_window(window, start, end))
-                new_limit_best.append(limit)
-                continue
+    new_limit_best = []
+    new_window_best = []
 
-            # For each discharge window
-            for dwindow_n in range(len(export_limit_best)):
-                dwindow = export_window_best[dwindow_n]
-                dlimit = export_limit_best[dwindow_n]
-                dstart = dwindow["start"]
-                dend = dwindow["end"]
+    for window_n in range(len(charge_limit_best)):
+        window = charge_window_best[window_n]
+        start = window["start"]
+        end = window["end"]
+        limit = charge_limit_best[window_n]
+        win_clip_target = window.get("clipping_target_soc_pct")
+        clipped = False
 
-                # Overlapping window with enabled discharge?
-                if (limit > 0.0) and (export_mode_of(dlimit) != EXPORT_MODE_IDLE) and (dstart < end) and (dend > start):
-                    if "clipping_target_soc_pct" in dwindow:
-                        target_soc = dwindow["clipping_target_soc_pct"]
-                        # If the window isn't already capped to this target, we must split and cap the intersection
-                        if window.get("clipping_target_soc_pct") != target_soc:
-                            # Part 1: Before the anti-clipping window
-                            if dstart > start and (dstart - start) >= 5:
-                                new_window1 = _clean_window(window, start, dstart)
-                                new_window_best.append(new_window1)
-                                new_limit_best.append(limit)
+        if limit <= 0.0:
+            new_window_best.append(_clean_window(window, start, end))
+            new_limit_best.append(limit)
+            continue
 
-                            # Part 2: The intersection
-                            inter_start = max(start, dstart)
-                            inter_end = min(end, dend)
-                            if (inter_end - inter_start) >= 5:
-                                new_window2 = _clean_window(window, inter_start, inter_end)
-                                new_window2["clipping_target_soc_pct"] = target_soc
-                                new_window2["target"] = target_soc
-                                new_window_best.append(new_window2)
-                                new_limit_best.append(limit)
+        for dstart, dend, target_soc in export_active:
+            if dstart >= end:
+                break
+            if target_soc is not None:
+                if dend > start and win_clip_target != target_soc:
+                    # Part 1: Before the anti-clipping window
+                    if dstart > start and (dstart - start) >= 5:
+                        new_window_best.append(_clean_window(window, start, dstart))
+                        new_limit_best.append(limit)
+                    # Part 2: Intersecting slice stamped with clipping target
+                    inter_start = max(start, dstart)
+                    inter_end = min(end, dend)
+                    if (inter_end - inter_start) >= 5:
+                        new_window2 = _clean_window(window, inter_start, inter_end)
+                        new_window2["clipping_target_soc_pct"] = target_soc
+                        new_window2["target"] = target_soc
+                        new_window_best.append(new_window2)
+                        new_limit_best.append(limit)
+                    # Part 3: Advance pointer for remaining tail
+                    start = max(start, dend)
+                    clipped = True
+            elif dend >= start:
+                if dstart <= start:
+                    if start != dend:
+                        start = dend
+                        clipped = True
+                elif dend >= end:
+                    if end != dstart:
+                        end = dstart
+                        clipped = True
+                else:
+                    if (dstart - start) >= 5:
+                        new_window_best.append(_clean_window(window, start, dstart))
+                        new_limit_best.append(limit)
+                    start = dend
+                    clipped = True
 
-                            # Remaining part after the anti-clipping window will be handled in the next loop pass
-                            start = max(start, dend)
-                            clipped = True
-                            if (end - start) >= 5:
-                                clip_again = True
-                            break  # Break out of dwindow loop to process the split windows properly
-                        else:
-                            # Already capped, so we just let it overlap
-                            continue
-                    else:
-                        # Standard export window, remove the intersection entirely
-                        if dstart <= start:
-                            if start != dend:
-                                start = dend
-                                clipped = True
-                        elif dend >= end:
-                            if end != dstart:
-                                end = dstart
-                                clipped = True
-                        else:
-                            # Two segments
-                            if (dstart - start) >= 5:
-                                new_window = _clean_window(window, start, dstart)
-                                new_window_best.append(new_window)
-                                new_limit_best.append(limit)
-                            start = dend
-                            clipped = True
-                            if (end - start) >= 5:
-                                clip_again = True
-                                break  # Break out of dwindow loop to process the new `start` cleanly
-
-            if not clipped or ((end - start) >= 5):
-                new_window = _clean_window(window, start, end)
-                new_window_best.append(new_window)
-                new_limit_best.append(limit)
-
-        if clip_again:
-            charge_window_best = new_window_best.copy()
-            charge_limit_best = new_limit_best.copy()
+        if not clipped or ((end - start) >= 5):
+            new_window_best.append(_clean_window(window, start, end))
+            new_limit_best.append(limit)
 
     return new_limit_best, new_window_best
 

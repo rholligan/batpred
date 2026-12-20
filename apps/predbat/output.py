@@ -1376,7 +1376,7 @@ class Output:
                     start_str = start_stamp.strftime("%H:%M")
                     end_str = end_stamp.strftime("%H:%M")
 
-                sentence += "- Forecast {} kWh clipping, exceeding {} limit from {} to {}. Plan penalized to mitigate.\n".format(dp2(clipping_total), clipping_mode, start_str, end_str)
+                sentence += "- Forecast {} kWh clipping, exceeding {} limit from {} to {}. Plan adjusted to mitigate.\n".format(dp2(clipping_total), clipping_mode, start_str, end_str)
 
         if publish:
             # Existing HTML version used by the classic Predbat interface.

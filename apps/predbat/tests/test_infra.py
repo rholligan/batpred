@@ -567,7 +567,6 @@ class MockConfigProvider:
             "carbon_enable": False,
             "carbon_metric": 0,
             "clipping_buffer_enable": False,
-            "clipping_cost_weight": 1.0,
             "clipping_amplification": 1.0,
             "clipping_limit_override": 0,
             "iboost_enable": False,
@@ -768,7 +767,6 @@ def reset_inverter(my_predbat):
     my_predbat.set_charge_freeze = True
     my_predbat.set_export_freeze = True
     my_predbat.clipping_buffer_enable = False
-    my_predbat.clipping_cost_weight = 0
     my_predbat.clipping_amplification = 1.0
     my_predbat.clipping_limit_override = 0
 

@@ -40,7 +40,7 @@ from const import (
     PV_CALIBRATION_LOAD_ATTEMPTS,
     PV_CALIBRATION_LOAD_WAIT_MINUTES,
 )
-from pv_calibration import band_scaling, clean_pv_calibration_evidence, evidence_peak_kw, fit_pv_calibration, merge_pv_calibration_evidence, pv_calibration_scan_length, pv_day, slot_actual
+from pv_calibration import band_scaling, clean_pv_calibration_evidence, evidence_peak_kw, fit_pv_calibration, merge_pv_calibration_evidence, pv_calibration_scan_length, pv_day
 from utils import dp2, dp4, history_attribute_to_minute_data, minute_data, history_attribute, prune_today, str2time, strptime_aware
 from predbat_metrics import record_api_call, metrics
 from component_base import ComponentBase
@@ -1043,25 +1043,35 @@ class SolarAPI(ComponentBase):
 
         timeline.sort(key=lambda x: x[0])
 
+        # Parse and sort target intervals once for an O(N + M) two-pointer sweep
+        targets = []
         for target_item in pv_forecast_data:
             ts_str = target_item.get("period_start")
             try:
                 target_start = strptime_aware(ts_str, TIME_FORMAT).astimezone(timezone.utc)
             except (ValueError, TypeError):
                 continue
-            target_end = target_start + timedelta(minutes=target_period)
+            targets.append((target_start, target_start + timedelta(minutes=target_period), target_item))
+        targets.sort(key=lambda x: x[0])
 
-            # Find all overlapping source intervals
+        src_idx = 0
+        n_src = len(timeline)
+        for target_start, target_end, target_item in targets:
+            while src_idx < n_src and timeline[src_idx][1] <= target_start:
+                src_idx += 1
+
             weighted_power_sum = 0.0
             total_overlap_mins = 0.0
-            for src_start, src_end, src_power in timeline:
-                # Check for overlap
-                overlap_start = max(target_start, src_start)
-                overlap_end = min(target_end, src_end)
+            j = src_idx
+            while j < n_src and timeline[j][0] < target_end:
+                src_start, src_end, src_power = timeline[j]
+                overlap_start = target_start if target_start > src_start else src_start
+                overlap_end = target_end if target_end < src_end else src_end
                 if overlap_start < overlap_end:
                     overlap_duration = (overlap_end - overlap_start).total_seconds() / 60.0
                     weighted_power_sum += src_power * overlap_duration
                     total_overlap_mins += overlap_duration
+                j += 1
 
             if total_overlap_mins > 0:
                 clearsky_kw = weighted_power_sum / total_overlap_mins
@@ -1799,26 +1809,9 @@ class SolarAPI(ComponentBase):
             slot = (int(minute / self.plan_interval_minutes) * self.plan_interval_minutes) % (24 * 60)
             pv_forecast_minute_adjusted[minute] = pv_value * slot_adjustment.get(slot, 1.0) * use_scaling_day
 
-        pv_power_hist_by_slot = {}
-        pv_power_hist_counts = {}
-        if evidence:
-            for record in evidence.values():
-                slots = record.get("slots", {})
-                for slot_min, pair in slots.items():
-                    act_kwh = slot_actual(pair, self.pv_scaling)
-                    act_kw = act_kwh * 60.0 / self.plan_interval_minutes
-                    pv_power_hist_by_slot[slot_min] = pv_power_hist_by_slot.get(slot_min, 0.0) + act_kw
-                    pv_power_hist_counts[slot_min] = pv_power_hist_counts.get(slot_min, 0) + 1
-            for slot_min in pv_power_hist_by_slot:
-                if pv_power_hist_counts[slot_min] > 0:
-                    pv_power_hist_by_slot[slot_min] = dp4(pv_power_hist_by_slot[slot_min] / pv_power_hist_counts[slot_min])
-
         pv_estimateCL = {}
         pv_estimate10 = {}
         pv_estimate90 = {}
-        pv_historical = {}
-        peak_hist_avg = max(pv_power_hist_by_slot.values()) if pv_power_hist_by_slot else 0
-        hist_max_scaling = max_pv_power_hist / peak_hist_avg if peak_hist_avg > 0 else 1.0
 
         # Cap the calibrated forecast so calibration cannot scale it above what the array can
         # physically produce. The ceiling is the declared array capacity (max_kwh, which is
@@ -1918,10 +1911,6 @@ class SolarAPI(ComponentBase):
                     if (minute + offset) in pv_forecast_minute_raw:
                         pv_forecast_minute_raw[minute + offset] = dp4(pv_forecast_minute_raw[minute + offset] * scale_down)
 
-            slot = (int(minute / self.plan_interval_minutes) * self.plan_interval_minutes) % (24 * 60)
-            pv_max = pv_power_hist_by_slot.get(slot, 0) * hist_max_scaling
-            pv_historical[minute] = dp4(min(pv_max / 60 * self.plan_interval_minutes, capped_data))
-
         if capped_slots:
             ceiling_kw = ceiling_slot * 60 / self.plan_interval_minutes
             self.log("SolarAPI: PV Calibration: Capped {} slots to the array ceiling ({}kW observed peak, {}kW ceiling)".format(capped_slots, dp2(max_pv_power_hist), dp2(ceiling_kw)))
@@ -1981,11 +1970,9 @@ class SolarAPI(ComponentBase):
                 calibrated = 0
                 calibrated10 = 0
                 calibrated90 = 0
-                calibratedMAX = 0
                 has_calibrated = False
                 has_calibrated10 = False
                 has_calibrated90 = False
-                has_calibratedMAX = False
                 for i in range(slots_per_period):
                     s = slot + i * self.plan_interval_minutes
                     v = pv_estimateCL.get(s, None)
@@ -2000,16 +1987,10 @@ class SolarAPI(ComponentBase):
                     if v90 is not None:
                         calibrated90 += v90
                         has_calibrated90 = True
-                    vMAX = pv_historical.get(s, None)
-                    if vMAX is not None:
-                        calibratedMAX += vMAX
-                        has_calibratedMAX = True
 
                 # When we store the data we have to reverse the divide_by factor
                 if has_calibrated:
                     entry["pv_estimateCL"] = calibrated * divide_by
-                if has_calibratedMAX:
-                    entry["pv_historical"] = calibratedMAX * divide_by
                 if (create_pv10 or calibrate_band) and has_calibrated10:
                     entry["pv_estimate10"] = calibrated10 * divide_by
                 if (create_pv10 or calibrate_band) and has_calibrated90:
@@ -2039,26 +2020,23 @@ class SolarAPI(ComponentBase):
                 )
             )
 
-        self.pv_historical = pv_historical
         if calibration_on:
             self.log("SolarAPI: PV Calibration: Using calibrated PV data")
         return pv_forecast_minute_used, pv_forecast_minute10, pv_forecast_minute90, pv_forecast_data
 
-    def pack_and_store_forecast(self, pv_forecast_minute, pv_forecast_minute10, pv_forecast_minute90=None, pv_clearsky_minute=None, pv_max_minute=None):
+    def pack_and_store_forecast(self, pv_forecast_minute, pv_forecast_minute10, pv_forecast_minute90=None, pv_clearsky_minute=None):
         """
-        Pack the p50/p10/p90/clearsky/historical minute forecast series into sparse minute-keyed dicts and publish them
+        Pack the p50/p10/p90/clearsky minute forecast series into sparse minute-keyed dicts and publish them
         as attributes of the raw PV forecast sensor.
         """
         pv_forecast_pack = {}
         pv_forecast_pack10 = {}
         pv_forecast_pack90 = {}
         pv_forecast_pack_clearsky = {}
-        pv_forecast_pack_historical = {}
         prev_value = -1
         prev_value10 = -1
         prev_value90 = -1
         prev_value_clearsky = -1
-        prev_value_historical = -1
 
         # Pre-fill dictionaries to ensure interpolation for packing
         def get_interp_val(data, m):
@@ -2075,7 +2053,6 @@ class SolarAPI(ComponentBase):
             current_value10 = dp4(pv_forecast_minute10.get(minute, 0))
             current_value90 = dp4(get_interp_val(pv_forecast_minute90, minute))
             current_value_clearsky = dp4(get_interp_val(pv_clearsky_minute, minute))
-            current_value_historical = dp4(get_interp_val(pv_max_minute, minute))
 
             if current_value != prev_value:
                 pv_forecast_pack[minute] = current_value
@@ -2089,9 +2066,6 @@ class SolarAPI(ComponentBase):
             if current_value_clearsky != prev_value_clearsky:
                 pv_forecast_pack_clearsky[minute] = current_value_clearsky
                 prev_value_clearsky = current_value_clearsky
-            if current_value_historical != prev_value_historical:
-                pv_forecast_pack_historical[minute] = current_value_historical
-                prev_value_historical = current_value_historical
 
         current_pv_power = dp4(pv_forecast_minute.get(self.minutes_now, 0))
 
@@ -2106,7 +2080,6 @@ class SolarAPI(ComponentBase):
                 "forecast10": pv_forecast_pack10,
                 "forecast90": pv_forecast_pack90,
                 "forecast_clearsky": pv_forecast_pack_clearsky,
-                "forecast_historical": pv_forecast_pack_historical,
                 "unit_of_measurement": "kW",
                 "device_class": "power",
                 "state_class": "measurement",
@@ -2275,7 +2248,7 @@ class SolarAPI(ComponentBase):
             clipping_clearsky_source = self.get_arg("clipping_clearsky_source", "auto", indirect=False)
 
             if clipping_clearsky_source == "auto" and clipping_buffer_enable:
-                if any(getattr(self, argname, None) for argname in ["pv_clearsky_today", "pv_clearsky_tomorrow", "pv_clearsky_d3", "pv_clearsky_d4", "pv_clearsky_d5", "pv_clearsky_d6", "pv_clearsky_d7"]):
+                if any(getattr(self, argname, None) for argname in ["pv_clearsky_today", "pv_clearsky_tomorrow", "pv_clearsky_d3", "pv_clearsky_d4"]):
                     clipping_clearsky_source = "ha_solcast_clearsky"
                 elif self.solcast_api_key:
                     clipping_clearsky_source = "solcast_api"
@@ -2295,7 +2268,7 @@ class SolarAPI(ComponentBase):
             elif clipping_clearsky_source == "ha_solcast_clearsky":
                 self.log("SolarAPI: Overlaying ClearSky data from Home Assistant integration")
                 ha_data = []
-                for argname in ["pv_clearsky_today", "pv_clearsky_tomorrow", "pv_clearsky_d3", "pv_clearsky_d4", "pv_clearsky_d5", "pv_clearsky_d6", "pv_clearsky_d7"]:
+                for argname in ["pv_clearsky_today", "pv_clearsky_tomorrow", "pv_clearsky_d3", "pv_clearsky_d4"]:
                     entity_id = getattr(self, argname, None)
                     if entity_id:
                         data, _, _ = self.fetch_pv_datapoints(argname, entity_id)
@@ -2342,17 +2315,6 @@ class SolarAPI(ComponentBase):
                 self.forecast_days,
                 self.midnight_utc,
                 "pv_estimate10",
-                "period_start",
-                backwards=False,
-                divide_by=divide_by,
-                scale=self.pv_scaling,
-                spreading=period,
-            )
-            pv_forecast_minute90, _ = minute_data(
-                pv_forecast_data,
-                self.forecast_days,
-                self.midnight_utc,
-                "pv_estimate90",
                 "period_start",
                 backwards=False,
                 divide_by=divide_by,
@@ -2407,19 +2369,13 @@ class SolarAPI(ComponentBase):
             has_band = any("pv_estimate10" in entry or "pv_estimate90" in entry for entry in pv_forecast_data)
             calibrate_band = not create_pv10 and has_band
 
-            # Calibration writes pv_estimateCL and the scaled pv_estimate10/pv_estimate90 back into each
-            # entry, so give it copies. The Solcast integration's entries are the HA state cache's own
-            # dicts, and left shared every later fetch of the same unchanged forecast started from the
-            # band it had already scaled and scaled it again - P90 doubled per fetch (#6049).
-            pv_forecast_data = [dict(entry) for entry in pv_forecast_data]
-
             # Bring the stored calibration evidence up to date (a history scan at most daily), then run calibration on the data
             await self.pv_calibration_update_evidence()
             pv_forecast_minute, pv_forecast_minute10, pv_forecast_minute90, pv_forecast_data = self.pv_calibration(
                 pv_forecast_minute, pv_forecast_minute10, pv_forecast_minute90, pv_forecast_data, create_pv10, divide_by / period, max_kwh, self.forecast_days, period, calibrate_band=calibrate_band
             )
             self.publish_pv_stats(pv_forecast_data, divide_by / period, period)
-            self.pack_and_store_forecast(pv_forecast_minute, pv_forecast_minute10, pv_forecast_minute90, pv_clearsky_minute, getattr(self, "pv_historical", {}))
+            self.pack_and_store_forecast(pv_forecast_minute, pv_forecast_minute10, pv_forecast_minute90, pv_clearsky_minute)
             if self.stale_forecast_sources:
                 # The plan still gets the cached forecast, but a failed refresh is not a success: leaving the
                 # stamp alone lets the component's 60-minute liveness bound report it unhealthy if it persists (#6551).

@@ -466,9 +466,6 @@ class LoadMLComponent(ComponentBase):
             pv_res = self.base.fetch_pv_forecast()
             pv_forecast_minute = pv_res[0] if len(pv_res) > 0 else {}
             pv_forecast_minute10 = pv_res[1] if len(pv_res) > 1 else {}
-            pv_forecast_minute90 = pv_res[2] if len(pv_res) > 2 else {}
-            pv_forecast_minuteCS = pv_res[3] if len(pv_res) > 3 else {}
-            pv_forecast_minuteHIST = pv_res[4] if len(pv_res) > 4 else {}
             # Add future PV forecast as per-5-min energy with negative keys (negative = future)
             # key -5 = first future step (minutes_now .. minutes_now+4), -10 = second, etc.
             # pv_forecast_minute holds kWh per minute, so each step sums the PREDICT_STEP minutes it covers

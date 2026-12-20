@@ -4939,11 +4939,6 @@ chart.render();
             pv_power_hist = history_attribute(self.get_history_wrapper(self.prefix + ".pv_power", 3, required=False))
             pv_power = prune_today(pv_power_hist, self.now_utc, self.midnight_utc, prune=True, prune_past_days=2)
 
-            axis_max = 12.0
-            if self.base.soc_max > 12.0 or inverter_ac_limit_kw > 12.0:
-                axis_max = max(self.base.soc_max, inverter_ac_limit_kw, 12.0)
-            axis_ticks = 6
-
             # Data series parsing for per-minute data
             step_size = getattr(self.base, "plan_interval_minutes", 30)
             clipping_remaining_raw = history_attribute(self.get_history_wrapper(self.prefix + ".clipping_remaining", 3))
@@ -4966,8 +4961,9 @@ chart.render();
                         stamp = minute_timestamp.strftime(TIME_FORMAT)
                         clipping_target_soc_series[stamp] = round(kwh, 2)
 
-            # PV Forecast (Base) - historical and future
-            pv_forecast_hist = history_attribute(self.get_history_wrapper("sensor." + self.prefix + "_pv_forecast_h0", 3, required=False))
+            # PV Forecast (Base and ClearSky) - fetch h0 history once for both series
+            pv_forecast_h0_history = self.get_history_wrapper("sensor." + self.prefix + "_pv_forecast_h0", 3, required=False)
+            pv_forecast_hist = history_attribute(pv_forecast_h0_history)
             raw_pv_series = prune_today(pv_forecast_hist, self.now_utc, self.midnight_utc, prune=True, prune_past_days=2, intermediate=True)
             pv_today_est = self.get_entity_detailedForecast("sensor." + self.prefix + "_pv_today", "pv_estimate")
             pv_today_est_future = {k: v for k, v in pv_today_est.items() if str2time(k) >= self.now_utc - timedelta(minutes=30)}
@@ -4977,7 +4973,7 @@ chart.render();
                 raw_pv_series.update(prune_today(self.get_entity_detailedForecast("sensor." + self.prefix + f"_pv_{d}", "pv_estimate"), self.now_utc, self.midnight_utc, prune=True, intermediate=True))
 
             # PV Forecast (ClearSky) - historical and future
-            pv_forecast_histCS = history_attribute(self.get_history_wrapper("sensor." + self.prefix + "_pv_forecast_h0", 3, required=False), attributes=True, state_key="nowCS")
+            pv_forecast_histCS = history_attribute(pv_forecast_h0_history, attributes=True, state_key="nowCS")
             cs_pv_series = prune_today(pv_forecast_histCS, self.now_utc, self.midnight_utc, prune=True, prune_past_days=2, intermediate=True)
             pv_today_cs = self.get_entity_detailedForecast("sensor." + self.prefix + "_pv_today", "pv_clearsky")
             pv_today_cs_future = {k: v for k, v in pv_today_cs.items() if str2time(k) >= self.now_utc - timedelta(minutes=30)}

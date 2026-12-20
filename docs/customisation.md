@@ -742,7 +742,6 @@ These settings can be found in the Home Assistant Predbat Configuration panel, d
     - `openmeteo`: Uses the free Open‑Meteo API as a fallback source.
 - **`clipping_auto_tune`**: Automatically learns the safety buffer margins from past clipping behavior. When enabled, it dynamically tunes and auto-populates `clipping_amplification`, `clipping_buffer_start_offset`, and `clipping_buffer_end_offset` directly on your dashboard entities.
 - **`clipping_amplification`**: A manual multiplier (e.g. `1.5x`) to scale the modeled solar forecast peak. Tuned dynamically if Auto-Tune is ON.
-- **`clipping_cost_weight`**: An internal optimizer multiplier (default `1.0`). If Predbat isn't dumping the battery aggressively enough before a peak, increasing this number adds a harsher financial penalty for clipping, forcing the optimizer to prioritize creating headroom.
 - **`clipping_limit_override`**: Manually define your inverter's AC ceiling in Watts (e.g., `5000W`). If left at `0`, Predbat auto-detects it from your inverter entity.
 
 #### Manual Overrides
@@ -1104,7 +1103,6 @@ Predbat includes advanced controls to manage solar clipping scenarios and ensure
 - **switch.predbat_clipping_buffer_enable** - Enables or disables the use of a clipping buffer in Predbat's modeling (Default is True).
 - **select.predbat_clipping_clearsky_source** - Determines the source used for the clearsky solar forecast (e.g., `ha_solcast_clearsky`), used to model unclipped generation capabilities.
 - **switch.predbat_clipping_auto_tune** - When enabled, Predbat will automatically tune the clipping parameters for better plan optimization.
-- **input_number.predbat_clipping_cost_weight** - Multiplier used to weight the cost of clipped energy in the optimization algorithm.
 - **input_number.predbat_clipping_amplification** - Amplification factor applied to the clipping buffer.
 - **input_number.predbat_clipping_buffer_start_offset** - Allows you to offset the start of the clipping buffer window (in minutes).
 - **input_number.predbat_clipping_buffer_end_offset** - Allows you to offset the end of the clipping buffer window (in minutes).

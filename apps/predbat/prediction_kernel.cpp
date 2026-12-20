@@ -67,7 +67,8 @@
 // ABI 12 (main): the charge and discharge curves are rate grid curve rows of PK_CURVE_WIDTH (the battery rate grids).
 // ABI 14: the car cancel branch's ABI 13 merged with main's ABI 12 - the cancel table and the PK_CURVE_WIDTH curve rows.
 // ABI 15: inverter_reserve_full_only_above_80 follows inverter_support_feedin_first in PkContext (#6423).
-#define PK_ABI_VERSION 15
+// ABI 16: PkExportLimit repacked to 16 bytes (int16_t mode, int16_t target, int32_t clipping, double power).
+#define PK_ABI_VERSION 16
 #define PK_CURVE_WIDTH 103 // a rate grid curve row: 101 SoC percents, the rated rate, then the absolute temperature cap
 // Parity 14: the explicit (mode, target, power) fields replace the packed double throughout the hot
 // loop (see the ABI 6 note); the floor a target exports to now reads the target field, matching
@@ -93,7 +94,8 @@
 // Parity 21 to 23 (main): the battery rate grids - each step's charge and discharge rate from a rate grid curve row.
 // Parity 24: the car cancel branch's parity 22 merged with main's parity 23.
 // Parity 25: a Powerwall hold in the 81-96% band charges its grid top-up losses to metric_keep (#6423).
-#define PK_PARITY_REVISION 25
+// Parity 26: align anti-clipping force-charge battery_to_max clamp with prediction.py and activate clipping flag from clipping_target_soc_pct.
+#define PK_PARITY_REVISION 26
 #define PK_MAX_CARS 8
 #define PK_CANCEL_MAX_SLOTS 64 // Must equal car_cancel.py CAR_CANCEL_MAX_SLOTS (it sizes PkContext's cancel arrays), so a change to either needs an ABI bump - the cancelled set is a 64-bit mask
 #define PK_RUN_EVERY 5 // const.py RUN_EVERY
@@ -113,11 +115,12 @@ namespace {
 // simulation reads all three fields of the same window on the same step, so they want to be on the
 // same cache line, and it makes the Python side one buffer to fill instead of three.
 struct PkExportLimit {
-    int32_t mode;     // const.py EXPORT_MODE_TARGET / _FREEZE / _IDLE
-    int32_t target;   // SoC percent, meaningful only for EXPORT_MODE_TARGET
-    double power;     // fraction of full export rate, 1.0 = full
+    int16_t mode;     // const.py EXPORT_MODE_TARGET / _FREEZE / _IDLE
+    int16_t target;   // SoC percent, meaningful only for EXPORT_MODE_TARGET
     int32_t clipping; // 1 if anti-clipping headroom window, 0 otherwise
+    double power;     // fraction of full export rate, 1.0 = full
 };
+static_assert(sizeof(PkExportLimit) == 16, "PkExportLimit must be 16 bytes");
 
 inline bool pk_export_is_idle(int32_t mode) { return mode == PK_EXPORT_MODE_IDLE; }
 inline bool pk_export_is_freeze(int32_t mode) { return mode == PK_EXPORT_MODE_FREEZE; }
@@ -1181,7 +1184,7 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
         const bool export_window_active = export_window_n >= 0;
         // Read the fields once per step rather than per use; target and power are only meaningful
         // for EXPORT_MODE_TARGET and are ignored by the branches that handle the other two modes.
-        const PkExportLimit export_now = export_window_active ? s->export_limits[export_window_n] : PkExportLimit{PK_EXPORT_MODE_IDLE, 0, 1.0, 0};
+        const PkExportLimit export_now = export_window_active ? s->export_limits[export_window_n] : PkExportLimit{PK_EXPORT_MODE_IDLE, 0, 0, 1.0};
         const int32_t export_mode_now = export_now.mode;
         int32_t export_target_now = export_now.target;
         if (has_export_floor && export_window_active && export_floor_percent[export_window_n] > export_target_now) {
@@ -1534,7 +1537,7 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
             charge_rate_now_curve_step = charge_rate_now_curve * step;
 
             if (is_anti_clipping) {
-                battery_draw = -std::max({std::min({charge_rate_now_curve_step, std::max(charge_limit_n - soc, pv_now), std::max(limit_max - soc, 0.0)}), 0.0, -battery_to_max});
+                battery_draw = std::max(-std::min(charge_rate_now_curve_step, std::max(charge_limit_n - soc, pv_now)), -battery_to_max);
             } else {
                 battery_draw = -std::max({std::min(charge_rate_now_curve_step, std::max(charge_limit_n - soc, pv_now)), 0.0, -battery_to_max});
             }

@@ -18,6 +18,7 @@ launch_run_prediction_* and the first handle read flushes them all through one
 call to the C++ prediction kernel, which is where the threading now lives.
 """
 
+from collections import deque
 from datetime import datetime, timedelta, timezone
 from const import (
     CLOUD_FACTOR_PV10,
@@ -1732,6 +1733,19 @@ class Plan:
                         kept_export_entries.append((max_export_slots, kept_side))
                     export_entries = kept_export_entries
                 prune_export = not self.calculate_export_oncharge
+                # Precompute per-charge-window anti-clipping cap (kWh) once instead of scanning export windows per scenario
+                charge_clip_cap_kwh = [None] * len(charge_window)
+                clipping_export_windows = [(e_win["start"], e_win["end"], e_win["clipping_target_soc_pct"]) for e_win in export_window if e_win.get("clipping_target_soc_pct") is not None]
+                if clipping_export_windows:
+                    for cw_idx, c_win in enumerate(charge_window):
+                        cw_start = c_win["start"]
+                        cw_end = c_win["end"]
+                        clip_target = None
+                        for ew_start, ew_end, tgt in clipping_export_windows:
+                            if ew_start < cw_end and ew_end > cw_start:
+                                clip_target = min(clip_target, tgt) if clip_target is not None else tgt
+                        if clip_target is not None:
+                            charge_clip_cap_kwh[cw_idx] = (clip_target / 100.0) * self.soc_max
                 for max_charge_slots, charge_side in charge_entries:
                     for max_export_slots, export_side in export_entries:
                         for try_charge_freeze, charge_entry in charge_side:
@@ -1799,13 +1813,8 @@ class Plan:
                                 try_charge_limit = best_limits_reset.copy()
                                 for window_n, freeze in charge_mods.items():
                                     if not freeze:
-                                        c_win = charge_window[window_n]
-                                        clip_target = None
-                                        for e_win in getattr(self, "export_window_best", []):
-                                            if e_win.get("clipping_target_soc_pct") is not None and e_win["start"] < c_win["end"] and e_win["end"] > c_win["start"]:
-                                                tgt = e_win["clipping_target_soc_pct"]
-                                                clip_target = min(clip_target, tgt) if clip_target is not None else tgt
-                                        try_charge_limit[window_n] = (clip_target / 100.0) * self.soc_max if clip_target is not None else self.soc_max
+                                        cap_kwh = charge_clip_cap_kwh[window_n]
+                                        try_charge_limit[window_n] = cap_kwh if cap_kwh is not None else self.soc_max
                                     else:
                                         try_charge_limit[window_n] = self.reserve
                                 try_export = best_export_limits_reset.copy()
@@ -2315,15 +2324,18 @@ class Plan:
         Inject candidate export windows before predicted clipping to allow the optimizer to evaluate forced exports to create headroom.
         """
         if not getattr(self, "clipping_buffer_enable", False):
-            self.log("inject_clipping_export_windows: Aborting because clipping_buffer_enable is False")
+            if getattr(self, "debug_enable", False):
+                self.log("inject_clipping_export_windows: Aborting because clipping_buffer_enable is False")
             return
 
         forecast = getattr(self, "clipping_buffer_forecast_kwh", {})
         if not forecast:
-            self.log("inject_clipping_export_windows: Aborting because clipping_buffer_forecast_kwh is empty")
+            if getattr(self, "debug_enable", False):
+                self.log("inject_clipping_export_windows: Aborting because clipping_buffer_forecast_kwh is empty")
             return
 
-        self.log("inject_clipping_export_windows: Proceeding with clipping blocks: {}".format(forecast))
+        if getattr(self, "debug_enable", False):
+            self.log("inject_clipping_export_windows: Proceeding with clipping blocks: {}".format(forecast))
 
         # Find contiguous blocks of clipping in the forecast
         clipping_blocks = []
@@ -2366,9 +2378,11 @@ class Plan:
             hybrid = getattr(self, "inverter_hybrid", False)
             inverter_limit_kw = getattr(self, "inverter_limit", 0.0) * 60.0
             export_limit_kw = getattr(self, "export_limit", 0.0) * 60.0
-            # Prefer stepped PV data; on the first plan cycle it hasn't been computed yet,
-            # so fall back to the raw minute-level forecast to approximate PV contribution.
-            pv_forecast = getattr(self, "pv_forecast_minute_step", {}) or getattr(self, "pv_forecast_minute", {})
+            # Prefer stepped PV data (relative 5-min keys, kWh per step); on the first plan cycle
+            # fall back to the raw minute-level forecast (absolute minute keys, kWh per minute).
+            pv_step_map = getattr(self, "pv_forecast_minute_step", None)
+            pv_min_map = getattr(self, "pv_forecast_minute", None)
+            step_scale = 60.0 / PREDICT_STEP
 
             accumulated_kwh = 0.0
             minutes_needed = 0
@@ -2377,8 +2391,14 @@ class Plan:
                 # Start with raw battery maximum discharge
                 discharge_kw = self.battery_rate_max_discharge * getattr(self, "battery_rate_max_scaling_discharge", 1.0) * 60.0
 
-                # Retrieve PV forecast for this minute (kW). Note pv_forecast uses relative minutes.
-                pv_kw = pv_forecast.get(m - self.minutes_now, 0.0)
+                # Retrieve PV forecast for this minute converted to kW
+                if pv_step_map:
+                    rel_step = ((m - self.minutes_now) // PREDICT_STEP) * PREDICT_STEP
+                    pv_kw = pv_step_map.get(rel_step, 0.0) * step_scale
+                elif pv_min_map:
+                    pv_kw = pv_min_map.get(m, 0.0) * 60.0
+                else:
+                    pv_kw = 0.0
 
                 # Hybrid inverters share the AC limit between battery and PV
                 if hybrid and inverter_limit_kw > 0:
@@ -3077,6 +3097,28 @@ class Plan:
         if self.clipping_buffer_enable:
             pv_forecast_peak_step = self.step_data_history(self.pv_forecast_minute, self.minutes_now, forward=True, cloud_factor=None)
 
+            # Calculate effective clipping limit first so auto-tuner tracks the real binding ceiling
+            if self.clipping_limit_override > 0:
+                clipping_limit_effective = self.clipping_limit_override * 60.0
+                clipping_limit_mode = "Manual Override"
+            else:
+                limits = []
+                if self.inverter_limit > 0:
+                    limits.append((self.inverter_limit * 60.0, "Inverter AC Capacity"))
+                if self.export_limit > 0:
+                    limits.append((self.export_limit * 60.0, "DNO Export Limit"))
+                if getattr(self, "pv_ac_limit", 0) > 0:
+                    limits.append((self.pv_ac_limit * 60.0, "PV AC Limit"))
+
+                if limits:
+                    clipping_limit_effective, clipping_limit_mode = min(limits, key=lambda x: x[0])
+                else:
+                    clipping_limit_effective = 0
+                    clipping_limit_mode = "No Limit"
+
+            self.clipping_limit_effective = clipping_limit_effective
+            self.clipping_limit_mode = clipping_limit_mode
+
             # Auto-Tuner: Always runs to gather data and recommend a factor
             if not hasattr(self, "clipping_auto_amp"):
                 self.clipping_auto_amp = getattr(self, "clipping_amplification", 1.0)
@@ -3108,11 +3150,7 @@ class Plan:
                             if power_amount > max_pv_power:
                                 max_pv_power = power_amount
 
-                # Check inverter limit
-                limit = 0.0
-                if self.inverter_limit > 0:
-                    limit = self.inverter_limit * 60.0
-
+                limit = clipping_limit_effective
                 if limit > 0:
                     if limit * 0.98 <= max_pv_power <= limit * 1.02:
                         auto_amp = round(min(2.5, auto_amp + 0.05), 2)
@@ -3181,45 +3219,32 @@ class Plan:
             else:
                 self.clipping_mode = "Base Forecast"
 
-            # Apply start/end offsets to widen the clipping risk window
+            # Apply start/end offsets to widen the clipping risk window using O(N) monotonic deque
             start_offset = int(getattr(self, "clipping_buffer_start_offset", 0))
             end_offset = int(getattr(self, "clipping_buffer_end_offset", 0))
             if (start_offset > 0 or end_offset > 0) and pv_forecast_peak_step:
+                left_steps = (end_offset + PREDICT_STEP - 1) // PREDICT_STEP
+                right_steps = (start_offset + PREDICT_STEP - 1) // PREDICT_STEP
+                sorted_keys = sorted(pv_forecast_peak_step.keys())
+                dq = deque()
+                ptr = 0
+                n_keys = len(sorted_keys)
                 widened_peak_step = {}
-                for k, v in pv_forecast_peak_step.items():
-                    m_min = k - end_offset
-                    m_max = k + start_offset
-                    max_val = v
-                    m_start = 5 * (m_min // 5)
-                    m_end = 5 * ((m_max + 4) // 5)
-                    for m in range(m_start, m_end + 1, 5):
-                        val = pv_forecast_peak_step.get(m, 0.0)
-                        if val > max_val:
-                            max_val = val
-                    widened_peak_step[k] = max_val
+                for k in sorted_keys:
+                    lo = k - left_steps * PREDICT_STEP
+                    hi = k + right_steps * PREDICT_STEP
+                    while ptr < n_keys and sorted_keys[ptr] <= hi:
+                        pk = sorted_keys[ptr]
+                        pv = pv_forecast_peak_step[pk]
+                        while dq and dq[-1][1] <= pv:
+                            dq.pop()
+                        dq.append((pk, pv))
+                        ptr += 1
+                    while dq and dq[0][0] < lo:
+                        dq.popleft()
+                    v = pv_forecast_peak_step[k]
+                    widened_peak_step[k] = dq[0][1] if dq and dq[0][1] > v else v
                 pv_forecast_peak_step = widened_peak_step
-
-            # Calculate effective clipping limit: most restrictive hardware constraint
-            if self.clipping_limit_override > 0:
-                clipping_limit_effective = self.clipping_limit_override
-                clipping_limit_mode = "Manual Override"
-            else:
-                limits = []
-                if self.inverter_limit > 0:
-                    limits.append((self.inverter_limit * 60.0, "Inverter AC Capacity"))
-                if self.export_limit > 0:
-                    limits.append((self.export_limit * 60.0, "DNO Export Limit"))
-                if getattr(self, "pv_ac_limit", 0) > 0:
-                    limits.append((self.pv_ac_limit * 60.0, "PV AC Limit"))
-
-                if limits:
-                    clipping_limit_effective, clipping_limit_mode = min(limits, key=lambda x: x[0])
-                else:
-                    clipping_limit_effective = 0
-                    clipping_limit_mode = "No Limit"
-
-            self.clipping_limit_effective = clipping_limit_effective
-            self.clipping_limit_mode = clipping_limit_mode
 
             # Hybrid Clipping: Read Manual Overrides
             self.clipping_buffer_kwh = float(self.get_arg("clipping_buffer_max_kwh", default=0.0))
@@ -7432,7 +7457,6 @@ class Plan:
                     clipping_tomorrow = max(0.0, clipping_total - clipping_today)
 
                 # Generate Clipping Visual Series (Remaining and Target SOC) for web.py charts
-                predict_clipping_remaining_best = {}
                 self.calculate_clipping_target_soc(pred=pred, step=step)
 
                 if not self.clipping_buffer_enable:
@@ -7564,7 +7588,7 @@ class Plan:
                 end_offset = int(getattr(self, "clipping_buffer_end_offset", 0))
                 amplification = getattr(self, "clipping_amplification", 1.0)
                 limit_override = getattr(self, "clipping_limit_override", 0) * 60.0
-                max_kwh_override = getattr(self, "clipping_buffer_max_kwh", 0)
+                max_kwh_override = getattr(self, "clipping_buffer_kwh", 0)
 
                 if start_offset > 0:
                     active_params_list.append("{}m start offset".format(start_offset))
@@ -7604,15 +7628,6 @@ class Plan:
                         "clipping_limit_override_kw": dp2(limit_override),
                         "clipping_buffer_max_kwh_override": dp2(max_kwh_override),
                         "clipping_auto_tune": getattr(self, "clipping_auto_tune", False),
-                    },
-                )
-                self.dashboard_item(
-                    self.prefix + ".inverter_limit_watts",
-                    state=dp2(self.inverter_limit),
-                    attributes={
-                        "friendly_name": "Inverter AC Limit",
-                        "unit_of_measurement": "W",
-                        "icon": "mdi:flash-outline",
                     },
                 )
                 self.dashboard_item(self.prefix + ".record", state=0.0, attributes={"results": self.filtered_times(record_time), "friendly_name": "Prediction window", "state_class": "measurement"})
@@ -8193,14 +8208,28 @@ class Plan:
 
     def calculate_clipping_target_soc(self, pred=None, step=5):
         """Calculate dynamic clipping targets"""
-        predict_clipping_target_soc_best = {}
-        predict_clipping_remaining_best = {}
-        midnight_today_minute = int(self.minutes_now / 1440) * 1440
-
-        clipping_limit_step = getattr(self, "clipping_limit_effective", 0) * (step / 60.0)
         # Ensure the chart uses the exact same peak dataset as the planning engine
         # which already includes clipping_amplification.
         pv_forecast_peak_step = getattr(pred, "pv_forecast_peak_step", None) or getattr(self, "pv_forecast_peak_step", None)
+        cache_key = (
+            self.minutes_now,
+            getattr(self, "clipping_limit_effective", 0),
+            self.clipping_buffer_kwh,
+            self.clipping_buffer_start,
+            self.clipping_buffer_end,
+            self.soc_max,
+            getattr(self, "best_soc_min", 0.0),
+            step,
+            self.forecast_minutes,
+            getattr(self, "clipping_buffer_enable", False),
+            id(pv_forecast_peak_step),
+            len(pv_forecast_peak_step) if pv_forecast_peak_step else 0,
+        )
+        if getattr(self, "_clipping_target_cache_key", None) == cache_key and getattr(self, "predict_clipping_target_soc_best", None):
+            return
+
+        midnight_today_minute = int(self.minutes_now / 1440) * 1440
+        clipping_limit_step = getattr(self, "clipping_limit_effective", 0) * (step / 60.0)
 
         manual_buffer_active = False
         if self.clipping_buffer_kwh > 0:
@@ -8209,11 +8238,16 @@ class Plan:
 
         daily_cumulative_clip = {}
         max_minute = self.forecast_minutes
+        best_soc_min = getattr(self, "best_soc_min", 0.0)
+        max_headroom = self.soc_max - best_soc_min
 
         buffer_start = self.clipping_buffer_start if self.clipping_buffer_start else 0
         buffer_end = self.clipping_buffer_end if self.clipping_buffer_end else 24 * 60
 
-        for minute in range(max_minute, -step, -step):
+        minutes_list = list(range(max_minute, -step, -step))
+        rem_items = []
+        tgt_items = []
+        for minute in minutes_list:
             remaining = 0.0
             minute_absolute = minute + self.minutes_now
 
@@ -8237,15 +8271,14 @@ class Plan:
                     daily_cumulative_clip[day_index] = daily_cumulative_clip.get(day_index, 0.0) + (peak_pv - clipping_limit_step)
                 remaining = daily_cumulative_clip.get(day_index, 0.0)
 
-            best_soc_min = getattr(self, "best_soc_min", 0.0)
-            max_headroom = self.soc_max - best_soc_min
             capped_remaining = min(remaining, max_headroom)
-            predict_clipping_remaining_best[minute] = round(remaining, 4)
-            predict_clipping_target_soc_best[minute] = round(self.soc_max - capped_remaining, 4)
+            rem_items.append((minute, round(remaining, 4)))
+            tgt_items.append((minute, round(self.soc_max - capped_remaining, 4)))
 
-        # Sort dictionaries to ensure forwards time order for ApexCharts rendering
-        self.predict_clipping_remaining_best = dict(sorted(predict_clipping_remaining_best.items()))
-        self.predict_clipping_target_soc_best = dict(sorted(predict_clipping_target_soc_best.items()))
+        # Reverse backwards traversal directly into forwards time order without sorting
+        self.predict_clipping_remaining_best = dict(reversed(rem_items))
+        self.predict_clipping_target_soc_best = dict(reversed(tgt_items))
+        self._clipping_target_cache_key = cache_key
 
     def update_clipping_allocated_today(self):
         """

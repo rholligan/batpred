@@ -179,8 +179,8 @@ pred_bat:
 
   # Open-Meteo interface (used for primary PV forecast OR for ClearSky baseline)
   #open_meteo_forecast:
-  #  - latitude: 55.9711067
-  #    longitude: -3.1925157
+  #  - latitude: 51.5074
+  #    longitude: -0.1278
   #    declination: 35
   #    azimuth: 180
   #    kwp: 4.0

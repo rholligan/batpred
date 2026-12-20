@@ -941,6 +941,17 @@ def run_edge_case_tests(my_predbat):
         ("band_hold_flag_off", dict(band_hold, inverter_reserve_full_only_above_80=False), [93.0], full_window, [], [], 0, 0.5, forecast_minutes),
     ]
 
+    # Anti-clipping export window parity (C1/C2): force-export down to clipping_target_soc_pct,
+    # set_export_freeze_only bypass, and overlapping charge-window split + battery_to_max clamping.
+    clip_export_win = [{"start": minutes_now, "end": minutes_now + 180, "average": 10.0, "clipping_target_soc_pct": 60}]
+    clip_export_lim = [60.0]
+    clip_charge_win = [{"start": minutes_now - 30 if minutes_now >= 30 else minutes_now, "end": minutes_now + 240, "average": 5.0}]
+    cases += [
+        ("anti_clip_force_export", {"soc_kw": 90.0}, [], [], clip_export_win, clip_export_lim, 1.5, 0.5, forecast_minutes),
+        ("anti_clip_freeze_only_bypass", {"soc_kw": 85.0, "set_export_freeze_only": True}, [], [], clip_export_win, clip_export_lim, 2.0, 0.5, forecast_minutes),
+        ("anti_clip_split_charge_overlap", {"soc_kw": 40.0}, [100.0], clip_charge_win, clip_export_win, clip_export_lim, 2.5, 0.5, forecast_minutes),
+    ]
+
     for name, overrides, charge_limit, charge_window, export_window, export_limits, pv_kw, load_kw, end_record in cases:
         reset_inverter(my_predbat)
         reset_rates(my_predbat, 10.0, 5.0)
