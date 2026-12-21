@@ -66,6 +66,7 @@ def setup(my_predbat):
     my_predbat.export_window_best = []
     my_predbat.high_export_rates = []
     my_predbat.predict_clipped_best = {}
+    my_predbat.predict_export_best = {}
     # Adding log mock to avoid exceptions if not using MockBase
     if not hasattr(my_predbat, "log"):
         my_predbat.log = lambda x: print(x)
@@ -401,6 +402,7 @@ def test_clipping_status_overrides_display(my_predbat):
     mock_prediction.predict_metric_best = {0: 0.0}
     mock_prediction.predict_carbon_best = {0: 0.0}
     mock_prediction.predict_clipped_best = {0: 0.0}
+    mock_prediction.predict_export_best = {0: 0.0}
     mock_prediction.debug_enable = False
 
     original_prediction = getattr(my_predbat, "prediction", None)
@@ -528,6 +530,7 @@ def test_clipping_status_dynamic_clearsky_omits_amplification(my_predbat):
     mock_prediction.predict_metric_best = {0: 0.0}
     mock_prediction.predict_carbon_best = {0: 0.0}
     mock_prediction.predict_clipped_best = {0: 0.0}
+    mock_prediction.predict_export_best = {0: 0.0}
     mock_prediction.debug_enable = False
 
     original_prediction = getattr(my_predbat, "prediction", None)
@@ -663,6 +666,7 @@ def test_predict_clipping_target_soc_best_dynamic(my_predbat):
     mock_prediction.predict_metric_best = {0: 0.0}
     mock_prediction.predict_carbon_best = {0: 0.0}
     mock_prediction.predict_clipped_best = {0: 0.0}
+    mock_prediction.predict_export_best = {0: 0.0}
     mock_prediction.debug_enable = False
     mock_prediction.pv_forecast_peak_step = pv_forecast_peak_step
 

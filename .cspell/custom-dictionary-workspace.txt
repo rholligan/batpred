@@ -119,6 +119,7 @@ chg
 Chrg
 citem
 clearsky
+cloudflared
 cloudfront
 cmax
 cmin
@@ -133,6 +134,7 @@ collapsable
 colorbar
 colorscale
 compareform
+computus
 configform
 connack
 Consolas
@@ -902,6 +904,7 @@ unnormalised
 unparseable
 unpickled
 unpickles
+unpriced
 unpushed
 unreachability
 unredacted

@@ -3384,6 +3384,7 @@ chart.render();
                     "pv_generating": pv_generating,
                     "sun_state": sun_state,
                     "currency_symbols": self.currency_symbols,
+                    "currency_code": self.currency_code,
                     "pv_forecast_today": pv_forecast_today,
                     "totals": {
                         "load_today": _optional_float(getattr(self.base, "load_minutes_now", None)),
@@ -4399,6 +4400,7 @@ chart.render();
             "generated_at": now_str,
             "currency_symbol": self.currency_symbols[0],
             "currency_unit": self.currency_symbols[1],
+            "currency_code": self.currency_code,
             "series": {
                 "actual": self.get_entity_results(self.prefix + ".cost_today"),
                 "actual_import": self.get_entity_results(self.prefix + ".cost_today_import"),
@@ -4543,6 +4545,7 @@ chart.render();
             "ready": any(series.values()),
             "generated_at": now_str,
             "currency_symbol": self.currency_symbols[0],
+            "currency_code": self.currency_code,
             "totals": {
                 "predbat": latest_total(total_predbat),
                 "pv_battery": latest_total(total_pv_battery),
@@ -6417,6 +6420,7 @@ chart.render();
             "ready": any(tariff["date"] for tariff in tariffs),
             "generated_at": self.now_utc.strftime(TIME_FORMAT),
             "currency_symbol": self.currency_symbols[0],
+            "currency_code": self.currency_code,
             "show_iboost": self.base.iboost_enable,
             "show_carbon": self.base.carbon_enable,
             "actual": actual,
