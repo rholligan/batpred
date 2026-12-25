@@ -71,8 +71,10 @@
 // ABI 16 (clipping branch): PkExportLimit repacked to 16 bytes (int16_t mode, int16_t target, int32_t clipping, double power).
 // ABI 17 (clipping branch): combined site_import_limit and repacked PkExportLimit.
 // ABI 17 (main): calculate_export_on_pv is removed from PkContext, so set_export_low_power is followed by inverter_can_charge_during_export (GH#6841).
-// ABI 18: combined calculate_export_on_pv removal (GH#6841) and repacked PkExportLimit.
-#define PK_ABI_VERSION 18
+// ABI 18 (clipping branch): combined calculate_export_on_pv removal (GH#6841) and repacked PkExportLimit.
+// ABI 18 (main): export_charge_slot_minutes follows has_iboost_plan in PkContext (#6553).
+// ABI 19: combined export_charge_slot_minutes (#6553) and repacked PkExportLimit.
+#define PK_ABI_VERSION 19
 #define PK_CURVE_WIDTH 103 // a rate grid curve row: 101 SoC percents, the rated rate, then the absolute temperature cap
 // Parity 14: the explicit (mode, target, power) fields replace the packed double throughout the hot
 // loop (see the ABI 6 note); the floor a target exports to now reads the target field, matching
@@ -104,8 +106,11 @@
 // Parity 28 (main): the site import limit caps the charge window's charge rate instead of clamping every battery charge (#5490).
 // Parity 29 (clipping branch): combined site_import_limit (parity 28) and anti-clipping force-charge clamp (clipping parity 26).
 // Parity 29 (main): the calculate_export_on_pv penalty on a forced export while PV is generating is removed (GH#6841).
-// Parity 30: combined calculate_export_on_pv removal (GH#6841) and anti-clipping force-charge clamp (clipping parity 26).
-#define PK_PARITY_REVISION 30
+// Parity 30 (clipping branch): combined calculate_export_on_pv removal (GH#6841) and anti-clipping force-charge clamp (clipping parity 26).
+// Parity 30 (main): with export-on-charge off, each active export clips charge windows out to whole plan slots, so no
+// slot both charges and exports (#6553).
+// Parity 31: combined #6553 whole-slot clipping (non-clipping exports only) and anti-clipping force-charge clamp.
+#define PK_PARITY_REVISION 31
 #define PK_MAX_CARS 8
 #define PK_CANCEL_MAX_SLOTS 64 // Must equal car_cancel.py CAR_CANCEL_MAX_SLOTS (it sizes PkContext's cancel arrays), so a change to either needs an ABI bump - the cancelled set is a 64-bit mask
 #define PK_RUN_EVERY 5 // const.py RUN_EVERY
@@ -416,6 +421,7 @@ struct PkContext {
     int32_t iboost_on_export;
     int32_t has_rate_gas;
     int32_t has_iboost_plan;
+    int32_t export_charge_slot_minutes; // > 0: a charge never shares a plan slot this long with an active export (#6553)
 };
 
 // Per-scenario inputs; field order MUST match the ctypes Structure in prediction_kernel.py.
@@ -679,13 +685,33 @@ inline double rate_curve(double soc_key, double rate_setting, double rate_max, c
 // arithmetically but remove nothing, so they must not count as clipped.
 //
 // PARITY: any change here must be mirrored in utils.remove_intersecting_windows and vice versa.
-static void build_export_active(std::vector<ActiveExportWindow> &export_active, int32_t n_export, const int32_t *export_start, const int32_t *export_end, const PkExportLimit *export_limits)
+// pk_floor_div rounds towards minus infinity, as Python's // does, so the two engines agree on any minute.
+//
+// slot_minutes > 0 (export-on-charge off) widens each active non-clipping export out to whole plan slots before it clips, so a
+// charge cut to the front of a slot whose back half exports is cut back to the slot start instead (#6553).
+// Anti-clipping windows (clipping != 0) keep their exact boundaries so charge-cap splitting is not widened.
+static inline int32_t pk_floor_div(int32_t a, int32_t b)
+{
+    int32_t q = a / b;
+    if ((a % b != 0) && ((a < 0) != (b < 0))) {
+        q--;
+    }
+    return q;
+}
+
+static void build_export_active(std::vector<ActiveExportWindow> &export_active, int32_t n_export, const int32_t *export_start, const int32_t *export_end, const PkExportLimit *export_limits, int32_t slot_minutes)
 {
     export_active.clear();
     export_active.reserve(n_export);
     for (int32_t n = 0; n < n_export; n++) {
         if (!pk_export_is_idle(export_limits[n].mode)) {
-            export_active.push_back(ActiveExportWindow{export_start[n], export_end[n], export_limits[n].target, export_limits[n].clipping});
+            int32_t start = export_start[n];
+            int32_t end = export_end[n];
+            if (slot_minutes > 0 && export_limits[n].clipping == 0) {
+                start = pk_floor_div(start, slot_minutes) * slot_minutes;
+                end = -pk_floor_div(-end, slot_minutes) * slot_minutes;
+            }
+            export_active.push_back(ActiveExportWindow{start, end, export_limits[n].target, export_limits[n].clipping});
         }
     }
     std::sort(export_active.begin(), export_active.end());
@@ -988,7 +1014,7 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
     }
     const bool export_hit = use_setup_cache && scratch.export_setup_valid && scratch.export_key_start == s->export_start && scratch.export_key_end == s->export_end && scratch.export_key_limits == s->export_limits && scratch.export_key_n == s->n_export;
     if (!export_hit) {
-        build_export_active(scratch.export_active, s->n_export, s->export_start, s->export_end, s->export_limits);
+        build_export_active(scratch.export_active, s->n_export, s->export_start, s->export_end, s->export_limits, c->export_charge_slot_minutes);
         build_window_membership(export_window_optimised, s->n_export, s->export_start, s->export_end, nullptr, s->export_limits, true, c->minutes_now, n_steps);
         scratch.export_setup_valid = use_setup_cache;
         scratch.export_key_start = s->export_start;

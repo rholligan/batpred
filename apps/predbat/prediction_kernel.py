@@ -40,8 +40,10 @@ from utils import in_car_slot, in_iboost_slot
 # ABI 16 (clipping branch): PkExportLimit repacked to 16 bytes (int16 mode, int16 target, int32 clipping, double power).
 # ABI 17 (clipping branch): combined site_import_limit and repacked PkExportLimit.
 # ABI 17 (main): calculate_export_on_pv is removed from PkContext (GH#6841).
-# ABI 18: combined calculate_export_on_pv removal (GH#6841) and repacked PkExportLimit.
-KERNEL_ABI_VERSION = 18
+# ABI 18 (clipping branch): combined calculate_export_on_pv removal (GH#6841) and repacked PkExportLimit.
+# ABI 18 (main): export_charge_slot_minutes follows has_iboost_plan in PkContext (#6553).
+# ABI 19: combined export_charge_slot_minutes (#6553) and repacked PkExportLimit.
+KERNEL_ABI_VERSION = 19
 # Parity 22 (car cancel branch): an export over a cancellable car slot cancels it - car load off, buy-back penalty, dispatch rate reverted -
 # merged with main's parity 20. Parity 23 (main): the battery rate grids. Parity 24: both.
 # Parity 25: a Powerwall hold in the 81-96% band charges its grid top-up losses to metric_keep (#6423).
@@ -51,8 +53,10 @@ KERNEL_ABI_VERSION = 18
 # Parity 28 (main): the site import limit caps the charge window's charge rate instead of clamping every battery charge (#5490).
 # Parity 29 (clipping branch): combined site_import_limit (parity 28) and anti-clipping force-charge clamp (clipping parity 26).
 # Parity 29 (main): the calculate_export_on_pv penalty on a forced export while PV is generating is removed (GH#6841).
-# Parity 30: combined calculate_export_on_pv removal (GH#6841) and anti-clipping force-charge clamp (clipping parity 26).
-KERNEL_PARITY_REVISION = 30
+# Parity 30 (clipping branch): combined calculate_export_on_pv removal (GH#6841) and anti-clipping force-charge clamp (clipping parity 26).
+# Parity 30 (main): with export-on-charge off, active exports clip charge windows out to whole plan slots (#6553).
+# Parity 31: combined #6553 whole-slot clipping (non-clipping exports only) and anti-clipping force-charge clamp.
+KERNEL_PARITY_REVISION = 31
 
 # Maximum number of cars supported by the kernel (PK_MAX_CARS in prediction_kernel.cpp)
 KERNEL_MAX_CARS = PREDBAT_MAX_CARS
@@ -169,6 +173,7 @@ class PkContext(ctypes.Structure):
         ("iboost_on_export", ctypes.c_int32),
         ("has_rate_gas", ctypes.c_int32),
         ("has_iboost_plan", ctypes.c_int32),
+        ("export_charge_slot_minutes", ctypes.c_int32),
     ]
 
 
@@ -950,6 +955,7 @@ def create_kernel_context(pred, static_cache=None):
         ctx.iboost_on_export = 1 if pred.iboost_on_export else 0
         ctx.has_rate_gas = 1 if pred.rate_gas else 0
         ctx.has_iboost_plan = 1 if pred.iboost_plan else 0
+        ctx.export_charge_slot_minutes = pred.export_charge_slot_minutes
 
         handle = lib.pk_context_create(ctypes.byref(ctx))
         if handle:
